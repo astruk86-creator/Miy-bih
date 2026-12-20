@@ -136,7 +136,7 @@ public class MainActivity extends Activity {
         setContentView(root);
 
         go.setOnClickListener(v -> onGo());
-        stop.setOnClickListener(v -> onStop());
+        stop.setOnClickListener(v -> onFinish());
         showHistory();
     }
 
@@ -185,7 +185,7 @@ public class MainActivity extends Activity {
         else Toast.makeText(this, "Без дозволу на геолокацію дистанцію не порахувати", Toast.LENGTH_LONG).show();
     }
 
-    void onStop() {
+    void onFinish() {
         if (RunService.state == 0) return;
         String msg = String.format(Locale.US, "Готово: %.2f км за %s",
                 RunService.dist / 1000, RunService.fmt(RunService.now() / 1000.0));
