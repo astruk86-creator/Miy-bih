@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f1a14">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon192.png">
+<link rel="apple-touch-icon" href="icon192.png">
+<title>Біг — дистанція</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0f1a14;--card:#16251c;--ink:#eef5ef;--mute:#8fa597;--acc:#c6ff3d;--red:#ff5a4f}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:16px/1.4 Outfit,system-ui,sans-serif;display:flex;flex-direction:column;padding:env(safe-area-inset-top) max(16px,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(16px,env(safe-area-inset-left))}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 0 4px}
+h1{font-size:20px;margin:0;font-weight:700}
+#gps{font-size:13px;color:var(--mute);display:flex;align-items:center;gap:6px}
+#gps i{width:10px;height:10px;border-radius:50%;background:#555;display:inline-block}
+.big{text-align:center;padding:10px 0 4px}
+#dist{font-size:min(30vw,140px);font-weight:800;line-height:1;letter-spacing:-2px}
+.unit{color:var(--mute);font-size:18px}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0}
+.grid div{background:var(--card);border-radius:14px;padding:12px 8px;text-align:center}
+.grid b{display:block;font-size:24px;font-weight:700}
+.grid span{font-size:13px;color:var(--mute)}
+canvas{width:100%;flex:1;min-height:140px;background:var(--card);border-radius:14px}
+.btns{display:flex;gap:10px;padding:14px 0}
+button{flex:1;font:700 20px Outfit,system-ui,sans-serif;border:0;border-radius:16px;padding:20px 0;cursor:pointer}
+#go{background:var(--acc);color:#0f1a14}
+#stop{background:var(--red);color:#fff}
+button:disabled{opacity:.35}
+#msg{font-size:13px;color:var(--mute);text-align:center;min-height:18px}
+details{background:var(--card);border-radius:14px;padding:10px 14px;margin-bottom:14px}
+summary{cursor:pointer;color:var(--mute)}
+#hist div{display:flex;justify-content:space-between;padding:6px 0;border-top:1px solid #24382b;font-size:14px}
+</style>
+</head>
+<body>
+<header><h1>Мій біг</h1><div id="gps"><i></i><span>GPS: чекає старту</span></div></header>
+<div class="big"><div id="dist">0.00</div><div class="unit">кілометрів</div></div>
+<div class="grid">
+  <div><b id="time">0:00</b><span>час</span></div>
+  <div><b id="pace">–</b><span>темп, хв/км</span></div>
+  <div><b id="spd">0.0</b><span>км/год</span></div>
+</div>
+<canvas id="map"></canvas>
+<div id="msg"></div>
+<div class="btns"><button id="go">Старт</button><button id="stop" disabled>Фініш</button></div>
+<details><summary>Історія пробіжок</summary><div id="hist"></div></details>
+<script>
+{
+const $=id=>document.getElementById(id);
+let st='idle',pts=[],dist=0,elapsed=0,t0=0,watch=null,last=null,lock=null,tick=null,lastFix=0;
+const R=6371000,rad=x=>x*Math.PI/180;
+function hav(a,b){const dLa=rad(b.la-a.la),dLo=rad(b.lo-a.lo);const h=Math.sin(dLa/2)**2+Math.cos(rad(a.la))*Math.cos(rad(b.la))*Math.sin(dLo/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
+function fmt(s){s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=String(s%60).padStart(2,'0');return h?`${h}:${String(m).padStart(2,'0')}:${x}`:`${m}:${x}`}
+function now(){return elapsed+(st==='run'?(Date.now()-t0)/1000:0)}
+function gps(color,text){$('gps').querySelector('i').style.background=color;$('gps').querySelector('span').textContent=text}
+function render(){
+  const s=now(),km=dist/1000;
+  $('dist').textContent=km.toFixed(2);$('time').textContent=fmt(s);
+  $('pace').textContent=km>0.02?fmt(s/km):'–';
+  $('spd').textContent=s>0?(km/(s/3600)).toFixed(1):'0.0';
+  if(st==='run'&&Date.now()-lastFix>15000)gps('#ffb020','Чекаю сигнал…');
+}
+function draw(){
+  const c=$('map'),w=c.clientWidth,h=c.clientHeight,d=devicePixelRatio||1;c.width=w*d;c.height=h*d;
+  const g=c.getContext('2d');g.scale(d,d);
+  if(pts.length<2){g.fillStyle='#8fa597';g.font='14px Outfit,sans-serif';g.textAlign='center';g.fillText(st==='idle'?'Тут буде твій маршрут':'Маршрут малюється…',w/2,h/2);return}
+  let a=1e9,b=-1e9,c1=1e9,d1=-1e9;for(const p of pts){a=Math.min(a,p.lo);b=Math.max(b,p.lo);c1=Math.min(c1,p.la);d1=Math.max(d1,p.la)}
+  const k=Math.cos(rad((c1+d1)/2)),sx=(b-a)*k||1e-5,sy=(d1-c1)||1e-5,sc=Math.min((w-30)/sx,(h-30)/sy);
+  const X=p=>w/2+((p.lo-(a+b)/2)*k)*sc,Y=p=>h/2-(p.la-(c1+d1)/2)*sc;
+  g.strokeStyle='#c6ff3d';g.lineWidth=4;g.lineJoin=g.lineCap='round';g.beginPath();
+  pts.forEach((p,i)=>i?g.lineTo(X(p),Y(p)):g.moveTo(X(p),Y(p)));g.stroke();
+  const e=pts[pts.length-1];g.fillStyle='#fff';g.beginPath();g.arc(X(e),Y(e),6,0,7);g.fill();
+}
+function onPos(p){
+  const c=p.coords,acc=c.accuracy;lastFix=Date.now();
+  gps(acc<=20?'#3ddc84':acc<=35?'#ffb020':'#ff5a4f',`GPS ±${Math.round(acc)} м`);
+  if(st!=='run'||acc>35)return;
+  const q={la:c.latitude,lo:c.longitude,t:p.timestamp};
+  if(!last){last=q;pts.push(q);draw();return}
+  const m=hav(last,q),dt=(q.t-last.t)/1000;
+  if(m<Math.max(3,acc*0.4))return;           // шум на місці
+  if(dt>0&&m/dt>12)return;                    // стрибок GPS (>43 км/год)
+  dist+=m;last=q;pts.push(q);draw();save();
+}
+function onErr(e){gps('#ff5a4f',e.code===1?'Немає дозволу':'Немає сигналу');$('msg').textContent=e.code===1?'Дозволь доступ до геолокації в налаштуваннях браузера.':'GPS не відповідає. Вийди на відкрите місце.'}
+async function wake(on){try{if(on&&'wakeLock'in navigator)lock=await navigator.wakeLock.request('screen');else if(lock){lock.release();lock=null}}catch(e){}}
+function startWatch(){if(watch===null)watch=navigator.geolocation.watchPosition(onPos,onErr,{enableHighAccuracy:true,maximumAge:0,timeout:20000})}
+function go(){
+  if(!('geolocation'in navigator)){$('msg').textContent='Цей браузер не підтримує GPS.';return}
+  if(st==='run'){elapsed=now();st='pause';$('go').textContent='Продовжити';$('msg').textContent='Пауза';last=null;wake(false);save();return}
+  st='run';t0=Date.now();last=null;$('go').textContent='Пауза';$('stop').disabled=false;$('msg').textContent='Тримай екран увімкненим — так GPS пише точніше.';
+  startWatch();wake(true);if(!tick)tick=setInterval(render,500);
+}
+function stop(){
+  if(st==='idle')return;elapsed=now();
+  if(dist>10){const h=load('runs',[]);h.unshift({d:Date.now(),m:Math.round(dist),s:Math.round(elapsed)});store('runs',h.slice(0,50))}
+  if(watch!==null){navigator.geolocation.clearWatch(watch);watch=null}
+  wake(false);clearInterval(tick);tick=null;
+  $('msg').textContent=`Готово: ${(dist/1000).toFixed(2)} км за ${fmt(elapsed)}`;
+  st='idle';render();pts=[];dist=0;elapsed=0;last=null;store('cur',null);
+  $('go').textContent='Старт';$('stop').disabled=true;gps('#555','GPS: чекає старту');hist();
+}
+function load(k,d){try{return JSON.parse(localStorage.getItem('run_'+k))??d}catch(e){return d}}
+function store(k,v){try{localStorage.setItem('run_'+k,JSON.stringify(v))}catch(e){}}
+function save(){store('cur',{pts,dist,elapsed:now()})}
+function hist(){
+  const h=load('runs',[]);
+  $('hist').innerHTML=h.length?h.map(r=>{const dt=new Date(r.d);return `<div><span>${dt.toLocaleDateString('uk-UA')} ${dt.toLocaleTimeString('uk-UA',{hour:'2-digit',minute:'2-digit'})}</span><span>${(r.m/1000).toFixed(2)} км · ${fmt(r.s)} · ${r.m>0?fmt(r.s/(r.m/1000)):'–'}/км</span></div>`}).join(''):'<div><span>Поки порожньо</span></div>';
+}
+// відновити перервану пробіжку
+const cur=load('cur',null);
+if(cur&&cur.dist>0){pts=cur.pts||[];dist=cur.dist;elapsed=cur.elapsed||0;st='pause';$('go').textContent='Продовжити';$('stop').disabled=false;$('msg').textContent='Знайдено незавершену пробіжку';}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&st==='run')wake(true)});
+$('go').onclick=go;$('stop').onclick=stop;
+new ResizeObserver(draw).observe($('map'));
+render();hist();draw();
+if("serviceWorker"in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+}
+</script>
+</body>
+</html>
