@@ -28,6 +28,7 @@ public class RunService extends Service implements LocationListener {
     public static final ArrayList<double[]> pts = new ArrayList<>();
     static double[] last = null;
     static long lastT = 0;
+    static int jumps = 0;
 
     LocationManager lm;
     PowerManager.WakeLock wl;
@@ -131,7 +132,11 @@ public class RunService extends Service implements LocationListener {
         Location.distanceBetween(last[0], last[1], q[0], q[1], r);
         double m = r[0], dt = (t - lastT) / 1000.0;
         if (m < Math.max(3, acc * 0.4)) return;   // шум на місці
-        if (dt > 0 && m / dt > 12) return;          // стрибок GPS
+        if (dt > 0 && m / dt > 70) {                // стрибок GPS (>250 км/год)
+            if (++jumps >= 3) { last = q; lastT = t; jumps = 0; }
+            return;
+        }
+        jumps = 0;
         dist += m; last = q; lastT = t;
         synchronized (pts) { pts.add(q); }
         notifyUpdate();
